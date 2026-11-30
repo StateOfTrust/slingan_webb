@@ -25,6 +25,48 @@ function slingan_register_event_post_category(): void
 }
 add_action('after_setup_theme', 'slingan_register_event_post_category');
 
+/**
+ * Term ID for the Spelträff category (hierarchical taxonomies need IDs, not slugs).
+ */
+function slingan_event_category_term_id(): int
+{
+    $term = get_term_by('slug', SLINGAN_EVENT_CATEGORY_SLUG, 'category');
+    if ($term instanceof WP_Term) {
+        return (int) $term->term_id;
+    }
+
+    slingan_register_event_post_category();
+    $term = get_term_by('slug', SLINGAN_EVENT_CATEGORY_SLUG, 'category');
+
+    return $term instanceof WP_Term ? (int) $term->term_id : 0;
+}
+
+/**
+ * Assign Spelträff without wiping other categories (append).
+ */
+function slingan_assign_event_post_category(int $postId): void
+{
+    $termId = slingan_event_category_term_id();
+    if ($termId <= 0) {
+        return;
+    }
+
+    wp_set_post_terms($postId, [$termId], 'category', true);
+}
+
+/**
+ * Remove Spelträff only; leave other categories intact.
+ */
+function slingan_remove_event_post_category(int $postId): void
+{
+    $termId = slingan_event_category_term_id();
+    if ($termId <= 0) {
+        return;
+    }
+
+    wp_remove_object_terms($postId, [$termId], 'category');
+}
+
 function slingan_post_event_meta_box(): void
 {
     add_meta_box(
@@ -44,6 +86,9 @@ function slingan_render_post_event_meta_box(WP_Post $post): void
 
     $isEvent = has_category(SLINGAN_EVENT_CATEGORY_SLUG, $post);
     $linkedId = (int) get_post_meta($post->ID, SLINGAN_LINKED_EVENT_META, true);
+    if ($linkedId > 0) {
+        $isEvent = true;
+    }
     ?>
     <p>
         <label>
@@ -59,7 +104,7 @@ function slingan_render_post_event_meta_box(WP_Post $post): void
             <label for="slingan_linked_event_id"><strong><?php esc_html_e('Koppla till evenemang', 'slingan'); ?></strong></label>
             <select name="slingan_linked_event_id" id="slingan_linked_event_id" class="widefat">
                 <option value="0"><?php esc_html_e('— Inget —', 'slingan'); ?></option>
-                <?php foreach (slingan_get_linkable_events() as $event) : ?>
+                <?php foreach (slingan_get_linkable_events($linkedId > 0 ? $linkedId : null) as $event) : ?>
                     <option value="<?php echo (int) $event->ID; ?>" <?php selected($linkedId, (int) $event->ID); ?>>
                         <?php
                         echo esc_html(
@@ -75,16 +120,21 @@ function slingan_render_post_event_meta_box(WP_Post $post): void
             </select>
         </p>
         <p class="description">
-            <?php esc_html_e('Valfritt: hämtar datum och bild från kalendern om inlägget saknar egen utvald bild.', 'slingan'); ?>
+            <?php esc_html_e('Valfritt: hämtar datum, RSVP och bild från kalendern om inlägget saknar egen utvald bild.', 'slingan'); ?>
         </p>
     <?php endif; ?>
     <?php
 }
 
 /**
+ * Events available in the post editor dropdown.
+ *
+ * Always includes $includeEventId when set, so an existing link outside the
+ * date window is not silently dropped to "— Inget —" on the next save.
+ *
  * @return WP_Post[]
  */
-function slingan_get_linkable_events(): array
+function slingan_get_linkable_events(?int $includeEventId = null): array
 {
     if (! slingan_events_calendar_active()) {
         return [];
@@ -92,12 +142,33 @@ function slingan_get_linkable_events(): array
 
     $events = tribe_get_events([
         'posts_per_page' => 50,
-        'start_date' => 'today - 30 days',
+        'start_date' => gmdate('Y-m-d H:i:s', strtotime('-30 days') ?: time()),
         'orderby' => 'event_date',
         'order' => 'DESC',
     ]);
 
-    return is_array($events) ? $events : [];
+    if (! is_array($events)) {
+        $events = [];
+    }
+
+    if ($includeEventId !== null && $includeEventId > 0) {
+        $found = false;
+        foreach ($events as $event) {
+            if ((int) $event->ID === $includeEventId) {
+                $found = true;
+                break;
+            }
+        }
+
+        if (! $found) {
+            $extra = get_post($includeEventId);
+            if ($extra instanceof WP_Post && $extra->post_type === 'tribe_events' && $extra->post_status !== 'trash') {
+                array_unshift($events, $extra);
+            }
+        }
+    }
+
+    return $events;
 }
 
 function slingan_save_post_event_meta(int $postId): void
@@ -119,10 +190,15 @@ function slingan_save_post_event_meta(int $postId): void
     $isEvent = isset($_POST['slingan_is_event_post']) && $_POST['slingan_is_event_post'] === '1';
     $linkedId = isset($_POST['slingan_linked_event_id']) ? (int) $_POST['slingan_linked_event_id'] : 0;
 
+    // Selecting an event implies this is a spelträff post (checkbox may have been missed).
+    if ($linkedId > 0) {
+        $isEvent = true;
+    }
+
     if ($isEvent) {
-        wp_set_post_terms($postId, [SLINGAN_EVENT_CATEGORY_SLUG], 'category', false);
+        slingan_assign_event_post_category($postId);
     } else {
-        wp_remove_object_terms($postId, SLINGAN_EVENT_CATEGORY_SLUG, 'category');
+        slingan_remove_event_post_category($postId);
         $linkedId = 0;
     }
 
@@ -156,6 +232,10 @@ function slingan_post_linked_event(WP_Post $post): ?WP_Post
     $event = get_post($eventId);
 
     if (! $event instanceof WP_Post || $event->post_type !== 'tribe_events') {
+        return null;
+    }
+
+    if ($event->post_status === 'trash') {
         return null;
     }
 

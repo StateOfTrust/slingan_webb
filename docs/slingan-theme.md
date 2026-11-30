@@ -52,6 +52,10 @@ Zips are gitignored; rebuild before each release.
 
 You can remove Board Games Pro, compat MU plugins, and Superb Blocks from the critical path once this theme is live.
 
+## Events
+
+Blog posts link to The Events Calendar via the **Spelträff-inlägg** meta box (`inc/post-event-link.php`). See **`docs/slingan-events.md`**.
+
 ## Files
 
 | File | Role |
@@ -61,3 +65,5 @@ You can remove Board Games Pro, compat MU plugins, and Superb Blocks from the cr
 | `template-parts/tiles.php` | Four latest posts |
 | `inc/front-post-tiles.php` | Query + tile colours |
 | `inc/customizer.php` | All editable strings and colours |
+| `inc/post-event-link.php` | Blog post ↔ calendar event link |
+| `inc/events-calendar.php` | TEC + Event Tickets helpers |
